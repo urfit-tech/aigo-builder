@@ -1,0 +1,204 @@
+# AIGO Builder: the controller, the shared config and egress policy of each namespace's
+# buildkitd, and the `dockerfile`, `railpack` and optional `agent` ClusterBuilders. Helm installs
+# the CRDs in crds/ on the first install only; on an upgrade, apply crds/crds.yaml first.
+
+image:
+  # Set the repositories or digests to the images built for this installation.
+  repository: ghcr.io/urfit-tech/aigo-builder
+  # Defaults to the chart's version. Ignored when digest is set.
+  tag: ""
+  # The image by content: sha256:<64 hex digits>. A released chart sets it to the image index
+  # published with it.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Secrets the controller's Pod pulls its image with, such as [{name: mirror-credentials}]. Build Jobs
+# and buildkitd do not use them.
+imagePullSecrets: []
+
+# The build Job's image: buildctl, git and ssh. Same tag and digest rules as image.
+jobImage:
+  repository: ghcr.io/urfit-tech/aigo-builder-job
+  tag: ""
+  digest: ""
+
+# The planner of the `railpack` ClusterBuilder. Same tag and digest rules as image.
+railpackImage:
+  repository: ghcr.io/urfit-tech/aigo-builder-railpack
+  tag: ""
+  digest: ""
+
+# The Railpack frontend, tag and optional digest. Its version must match the railpack in
+# railpackImage.
+railpackFrontend:
+  repository: ghcr.io/railwayapp/railpack-frontend
+  tag: v0.43.0
+  digest: ""
+
+# The `agent` ClusterBuilder: a model writes the Dockerfile for a repository that has none. Its
+# planner runs from jobImage. Each Build's namespace needs the Secret or the ServiceAccount auth
+# names.
+agent:
+  enabled: false
+  # A model provider name, such as anthropic or openai.
+  provider: ""
+  # The provider's model name.
+  model: ""
+  # Another endpoint of the same API, such as a proxy. Empty: the provider's own.
+  baseUrl: ""
+  # How runs sign in to the model API, as the ClusterBuilder's spec.agent.model.auth. An API key:
+  #   {type: apiKey, apiKey: {name: model, key: anthropic}}
+  # Workload identity federation: {type: anthropicFederation, anthropicFederation: {...}},
+  # {type: openaiFederation, openaiFederation: {...}}, or another token endpoint with
+  # {type: tokenExchange, tokenExchange: {...}}.
+  auth: {}
+
+# Each namespace's buildkitd, rootful. The admission policy below allows only this image.
+buildkitdImage:
+  repository: docker.io/moby/buildkit
+  tag: v0.34.2
+  digest: sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+
+# A ValidatingAdmissionPolicy that limits what the controller's ServiceAccount may create: Jobs
+# only in the shape of a build Job, and StatefulSets only with buildkitdImage, in this namespace.
+# Read or change it with `kubectl get validatingadmissionpolicy`.
+admissionPolicy:
+  # Images a build Job may run besides jobImage and railpackImage, such as the planner of a
+  # ClusterBuilder of your own.
+  extraImages: []
+  # Namespaces where the controller may not create Jobs, besides kube-*, this namespace and the
+  # registry's namespaces.
+  extraDeniedNamespaces: []
+
+rbac:
+  # Bind the controller's Secret and Job rights (the ClusterRole <release>-aigo-builder-namespace)
+  # in every namespace. Off, they hold in this namespace only, and an administrator adds a
+  # RoleBinding in each namespace that builds.
+  clusterWide: true
+
+registry:
+  # Where images go when a Build names no image, such as zot.zot.svc:5000. Required.
+  host: ""
+  # The Secret whose tls.key (PKCS#8 Ed25519) signs tokens that registry.host trusts, such as the
+  # catalog Zot's zot-token-signer in zot. Set: each run pushes with a short-lived token for its
+  # own Build's repositories only, clients ask a Build for an upload token, and the repositories
+  # of deleted Builds are deleted. The chart lets the controller read this one Secret. Required:
+  # the chart fails without namespace and secret. An image on another registry uses the Build's
+  # spec.output.pushSecretRef.
+  tokenSecretRef:
+    namespace: ""
+    name: ""
+  # The Secret key that holds the CA that signed the registry's certificate (PEM), when a public
+  # CA did not, such as ca.crt of the catalog Zot's zot-tls in zot. The controller follows this
+  # one Secret and publishes the CA alone in the Secret registry-ca of this namespace, which
+  # buildkitd mounts and every signed-in user may read. buildkitd, the archive download and the
+  # controller trust it, and a rotation needs no reinstall. Empty: the registry has a public CA.
+  caSecretRef:
+    namespace: ""
+    name: ""
+    key: ca.crt
+  # true: the registry speaks plain HTTP. Only for a test cluster.
+  http: false
+  # Pods that buildkitd may reach to push and pull, when the registry runs in the cluster. Empty
+  # namespace: the registry is outside the cluster and the public-address rule below applies.
+  inCluster:
+    namespace: ""
+    podLabels: {}
+    port: 5000
+
+buildkitd:
+  # Gateway frontends a Dockerfile may name in `# syntax=`. railpackFrontend is always allowed.
+  allowedFrontends:
+    - docker.io/docker/dockerfile
+    - docker.io/docker/dockerfile-upstream
+  # Addresses RUN steps and buildkitd may not reach: Pods, Services, nodes and the cloud metadata
+  # endpoint. These cover k3s's Pod (10.42.0.0/16) and Service (10.43.0.0/16) CIDRs and most node
+  # networks. A cluster on public addresses must add its own CIDRs. IPv4 only.
+  blockedCidrs:
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+  # What one build may use on its namespace's buildkitd.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+    # The most one build may get, whatever a Namespace annotation asks. Unset: no ceiling. A
+    # build over it runs with the ceiling, and its BuildRun gets a BuildLimited Event.
+    max: {cpu: "", memory: ""}
+
+# The memory of each container of a build Job: fetching the source, Railpack's plan and buildctl.
+# RUN steps run in buildkitd and use buildkitd.resources instead.
+jobResources:
+  requests: {memory: 128Mi}
+  limits: {memory: 512Mi}
+
+# Builds that run at once. A run over either limit waits, oldest eligible first. Each build gets
+# buildkitd.resources.limits, so a namespace's buildkitd gets those times its limit; a Namespace
+# annotation overrides them (builder.aigo.dev/max-concurrent-builds, build-cpu, build-memory).
+maxConcurrentBuilds:
+  # Per namespace.
+  namespace: 1
+  # Across all namespaces.
+  cluster: 1
+
+# The nodes build Jobs and each namespace's buildkitd run on. Empty:
+# wherever the scheduler puts them. The controller stays where it is. A change recreates each
+# namespace's buildkitd once it is idle, with an empty cache.
+builds:
+  # Such as {builder.aigo.dev/builds: "true"}.
+  nodeSelector: {}
+  # Such as [{key: builder.aigo.dev/builds, operator: Equal, value: "true", effect: NoSchedule}].
+  tolerations: []
+
+# Extra controller flags, such as --buildkitd-cache-size=10Gi.
+extraArgs: []
+
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 256Mi}
+
+# The controller's Pod, as `helm create` names them. builds.nodeSelector and builds.tolerations
+# place build Jobs and buildkitd.
+podLabels: {}
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile: {type: RuntimeDefault}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+githubApp:
+  # The App's Secret and the ConfigMap that grants installations to namespaces, both in this
+  # namespace. Create them with `aigo-builder github-app create`.
+  secretRef:
+    name: github-app
+  grantsConfigMapRef:
+    name: github-app-installations
+
+webhooks:
+  # Off by default: no listener, no Service, no route.
+  enabled: false
+  port: 8080
+  # Deliveries go to <path>/<provider>: github, github-app, gitlab, gitea, forgejo, bitbucket or
+  # generic.
+  path: /hooks
+  maxBodyBytes: 1048576
+  # Deliveries per second, and the burst, across all senders.
+  rate: 10
+  burst: 50
+  ingress:
+    enabled: false
+    className: ""
+    host: ""
+    annotations: {}
+    # The TLS Secret for the host; no name means plain HTTP at the Ingress.
+    tls:
+      secretName: ""
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []

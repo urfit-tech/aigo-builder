@@ -1,0 +1,20 @@
+name: Publish app with the AI builder
+# Publishes an image built from a Dockerfile the model writes, which no one reviews.
+# review-dockerfile.yml writes a proposal to the job summary.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: urfit-tech/aigo-builder/.github/workflows/build-and-push.yml@v0.1.0
+    with:
+      mode: agent
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}

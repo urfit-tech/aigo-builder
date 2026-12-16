@@ -1,0 +1,92 @@
+name: Review the Dockerfile
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: The agent's model provider
+        type: string
+        required: true
+      model:
+        description: The agent's model, with tool support
+        type: string
+        required: true
+      architecture:
+        description: Native Linux target (amd64 or arm64)
+        type: string
+        default: amd64
+      image-gzip-level:
+        description: Gzip level for new trial image layers (0-9). Leave empty for the BuildKit default.
+        type: string
+        default: ''
+      cache:
+        description: Keep buildkitd's state in the Actions cache, saved only by the default branch
+        type: boolean
+        default: true
+    secrets:
+      model_key:
+        required: false
+    outputs:
+      review:
+        description: passed when the Dockerfile still builds, proposed when the job summary contains a proposed replacement
+        value: ${{ jobs.review.outputs.review }}
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    concurrency:
+      group: aigo-review-${{ github.repository }}-${{ github.workflow }}-${{ inputs.architecture }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    outputs:
+      review: ${{ steps.plan.outputs.review }}
+    steps:
+      - name: Check the review source
+        env:
+          ARCH: ${{ inputs.architecture }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in push|schedule|workflow_dispatch) ;; *) exit 1 ;; esac
+          case "$ARCH" in amd64|arm64) ;; *) echo "::error::Expected amd64 or arm64"; exit 1 ;; esac
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch."
+            exit 1
+          fi
+
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the actions at this workflow's revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .aigo-builder
+          persist-credentials: false
+
+      - name: Review
+        id: plan
+        uses: ./.aigo-builder/actions/plan
+        with:
+          path: app
+          review: 'true'
+          provider: ${{ inputs.provider }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model_key }}
+          image-gzip-level: ${{ inputs.image-gzip-level }}
+          cache: ${{ inputs.cache }}
+
+      # As the build action does: only the default branch saves, under the key plan restored.
+      - name: Save buildkitd's state
+        if: steps.plan.outputs.cache != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.plan.outputs.cache }}
+          key: aigo-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}

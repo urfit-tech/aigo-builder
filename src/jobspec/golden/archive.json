@@ -1,0 +1,272 @@
+[
+  {
+    "apiVersion": "batch/v1",
+    "kind": "Job",
+    "metadata": {
+      "annotations": {
+        "builder.aigo.dev/image": "registry.internal/team-a/api",
+        "builder.aigo.dev/revision": "sha256:5d2a8f1c0b9e7d6a4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d"
+      },
+      "labels": {
+        "app.kubernetes.io/managed-by": "aigo-builder",
+        "builder.aigo.dev/build": "api",
+        "builder.aigo.dev/builder": "dockerfile",
+        "builder.aigo.dev/buildrun": "api-x7k2p"
+      },
+      "name": "api-x7k2p",
+      "namespace": "team-a",
+      "ownerReferences": [
+        {
+          "apiVersion": "builder.aigo.dev/v1alpha1",
+          "blockOwnerDeletion": true,
+          "controller": true,
+          "kind": "BuildRun",
+          "name": "api-x7k2p",
+          "uid": "6f1c2b8e-0d7a-4c1e-9a43-2f5b7e8d9c10"
+        }
+      ]
+    },
+    "spec": {
+      "activeDeadlineSeconds": 3600,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "annotations": {
+            "builder.aigo.dev/image": "registry.internal/team-a/api",
+            "builder.aigo.dev/revision": "sha256:5d2a8f1c0b9e7d6a4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d"
+          },
+          "labels": {
+            "app.kubernetes.io/managed-by": "aigo-builder",
+            "builder.aigo.dev/build": "api",
+            "builder.aigo.dev/builder": "dockerfile",
+            "builder.aigo.dev/buildrun": "api-x7k2p"
+          }
+        },
+        "spec": {
+          "automountServiceAccountToken": false,
+          "containers": [
+            {
+              "command": [
+                "aigo-builder-job",
+                "build",
+                "/etc/aigo-builder/build-plan/plan.json"
+              ],
+              "env": [
+                {
+                  "name": "HOME",
+                  "value": "/tmp"
+                },
+                {
+                  "name": "DOCKER_CONFIG",
+                  "value": "/etc/aigo-builder/registry"
+                },
+                {
+                  "name": "AIGO_REGISTRY_CA",
+                  "value": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+                }
+              ],
+              "image": "ghcr.io/urfit-tech/aigo-builder-job:v0.0.1",
+              "name": "build",
+              "resources": {
+                "limits": {
+                  "memory": "512Mi"
+                },
+                "requests": {
+                  "memory": "128Mi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "readOnlyRootFilesystem": true
+              },
+              "terminationMessagePath": "/dev/termination-log",
+              "terminationMessagePolicy": "File",
+              "volumeMounts": [
+                {
+                  "mountPath": "/workspace",
+                  "name": "workspace"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/aigo-builder/buildkit",
+                  "name": "buildkit-client-tls",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/etc/aigo-builder/registry",
+                  "name": "registry-auth",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/etc/aigo-builder/build-plan",
+                  "name": "build-plan",
+                  "readOnly": true
+                }
+              ]
+            }
+          ],
+          "enableServiceLinks": false,
+          "initContainers": [
+            {
+              "command": [
+                "aigo-builder-job",
+                "fetch",
+                "archive",
+                "registry.internal/team-a/api/source",
+                "sha256:5d2a8f1c0b9e7d6a4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d",
+                "/workspace/src"
+              ],
+              "env": [
+                {
+                  "name": "HOME",
+                  "value": "/tmp"
+                },
+                {
+                  "name": "DOCKER_CONFIG",
+                  "value": "/etc/aigo-builder/registry"
+                },
+                {
+                  "name": "AIGO_REGISTRY_CA",
+                  "value": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+                }
+              ],
+              "image": "ghcr.io/urfit-tech/aigo-builder-job:v0.0.1",
+              "name": "fetch",
+              "resources": {
+                "limits": {
+                  "memory": "512Mi"
+                },
+                "requests": {
+                  "memory": "128Mi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "readOnlyRootFilesystem": true
+              },
+              "terminationMessagePolicy": "FallbackToLogsOnError",
+              "volumeMounts": [
+                {
+                  "mountPath": "/workspace",
+                  "name": "workspace"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/aigo-builder/registry",
+                  "name": "registry-auth",
+                  "readOnly": true
+                }
+              ]
+            }
+          ],
+          "restartPolicy": "Never",
+          "securityContext": {
+            "fsGroup": 1000,
+            "runAsGroup": 1000,
+            "runAsNonRoot": true,
+            "runAsUser": 1000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "emptyDir": {},
+              "name": "workspace"
+            },
+            {
+              "emptyDir": {},
+              "name": "tmp"
+            },
+            {
+              "name": "buildkit-client-tls",
+              "secret": {
+                "defaultMode": 288,
+                "optional": false,
+                "secretName": "aigo-builder-buildkit-client"
+              }
+            },
+            {
+              "name": "registry-auth",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": ".dockerconfigjson",
+                    "path": "config.json"
+                  }
+                ],
+                "optional": false,
+                "secretName": "api-x7k2p-registry"
+              }
+            },
+            {
+              "downwardAPI": {
+                "items": [
+                  {
+                    "fieldRef": {
+                      "fieldPath": "metadata.annotations['builder.aigo.dev/build-plan']"
+                    },
+                    "path": "plan.json"
+                  }
+                ]
+              },
+              "name": "build-plan"
+            }
+          ]
+        }
+      },
+      "ttlSecondsAfterFinished": 600
+    }
+  },
+  {
+    "builds": [
+      {
+        "command": [
+          "buildctl",
+          "--addr",
+          "tcp://buildkitd-team-a-0.buildkitd-team-a.builder-system.svc:1234",
+          "--tlsdir",
+          "/etc/aigo-builder/buildkit",
+          "build",
+          "--progress",
+          "rawjson",
+          "--local",
+          "context=/workspace/src/app",
+          "--frontend",
+          "dockerfile.v0",
+          "--local",
+          "dockerfile=/workspace/src/app",
+          "--opt",
+          "filename=Dockerfile"
+        ],
+        "metadataFile": "/workspace/out/metadata.json",
+        "output": {
+          "repository": "registry.internal/team-a/api",
+          "tags": [
+            "archive-1761058800-5d2a8f1"
+          ],
+          "annotations": {
+            "org.opencontainers.image.revision": "sha256:5d2a8f1c0b9e7d6a4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d"
+          }
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,23 @@
+.{
+    .name = .aigo_builder,
+    .version = "0.1.0",
+    .fingerprint = 0x94178e943e5b5f65,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tests",
+        "deploy",
+        "images",
+        "scripts",
+        "actions",
+        "examples",
+        ".github/workflows",
+        "mise.toml",
+        "LICENSE",
+        "NOTICE",
+        "README.md",
+        "PERFORMANCE.md",
+    },
+}

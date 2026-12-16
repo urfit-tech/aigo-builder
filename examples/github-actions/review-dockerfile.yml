@@ -1,0 +1,16 @@
+name: Review the Dockerfile with the AI builder
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+    uses: urfit-tech/aigo-builder/.github/workflows/review-dockerfile.yml@v0.1.0
+    with:
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}

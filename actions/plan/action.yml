@@ -1,0 +1,125 @@
+name: Plan an AIGO build
+description: Check the Build, verify the Builder release and run the planner on this runner.
+inputs:
+  manifest:
+    description: Build manifest (YAML or JSON) relative to path. Omit to build the repository root.
+    default: ''
+  mode:
+    description: Without a manifest, auto (Dockerfile, else Railpack), dockerfile, railpack or agent.
+    default: auto
+  path:
+    description: The checkout of the event's commit, relative to the workspace.
+    default: '.'
+  secrets-json:
+    description: Values of the Build's secretKeyRefs, as {"secret":{"key":"value"}}.
+    default: '{}'
+  provider:
+    description: The agent's model provider.
+    default: ''
+  model:
+    description: The agent's model, with tool support.
+    default: ''
+  model-key:
+    description: The agent's provider key.
+    default: ''
+  image-gzip-level:
+    description: Gzip level for new image layers (0-9). Leave empty for the BuildKit default.
+    default: ''
+  cache:
+    description: >-
+      Keep buildkitd's state (layers and cache mounts) in the Actions cache: true or false.
+      Builds of the default branch save it. Other refs only restore it.
+    default: 'true'
+  review:
+    description: >-
+      true to review the root Dockerfile instead of building, without a manifest or mode: the
+      agent trial-builds it and proposes a fix if it fails, or one if there is none. Nothing can
+      be published. review-dockerfile.yml sets it.
+    default: 'false'
+outputs:
+  state:
+    description: State directory for build and publish in this job.
+    value: ${{ steps.plan.outputs.state }}
+  builder:
+    description: dockerfile, railpack or agent.
+    value: ${{ steps.plan.outputs.builder }}
+  dockerfile:
+    description: >-
+      For agent, and for a review's proposal: the agent's Dockerfile on this runner, with
+      Dockerfile.dockerignore beside it if the build needs one. The job summary shows both.
+    value: ${{ steps.plan.outputs.dockerfile }}
+  review:
+    description: For a review, passed when the root Dockerfile still builds, else proposed.
+    value: ${{ steps.plan.outputs.review }}
+  cache:
+    description: >-
+      For a review of the default branch: buildkitd's packed state, for actions/cache/save.
+      Other runs save it in the build action.
+    value: ${{ steps.plan.outputs.cache }}
+runs:
+  using: composite
+  steps:
+    - name: Verify the Builder release of this action
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+    - name: Restore buildkitd's state
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/aigo-buildkit.tar
+        key: aigo-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: aigo-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+    - name: Plan an AIGO build
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        MODE: ${{ inputs.mode }}
+        CACHE: ${{ inputs.cache }}
+        REVIEW: ${{ inputs.review }}
+        IMAGE_GZIP_LEVEL: ${{ inputs.image-gzip-level }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        AIGO_MODEL_KEY: ${{ inputs.model-key }}
+        AIGO_BUILD_SECRETS: ${{ inputs.secrets-json }}
+        AIGO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        if [[ -n $IMAGE_GZIP_LEVEL ]]; then
+          export AIGO_IMAGE_GZIP_LEVEL="$IMAGE_GZIP_LEVEL"
+        else
+          unset AIGO_IMAGE_GZIP_LEVEL
+        fi
+        args=(--job-image "$AIGO_BUILDER_JOB" --railpack-image "$AIGO_BUILDER_RAILPACK"
+          --railpack-frontend "$AIGO_BUILDER_RAILPACK_FRONTEND"
+          --provider "$PROVIDER" --model "$MODEL")
+        case $REVIEW in
+          true) args+=(--review) ;;
+          false) args+=(--mode "$MODE") ;;
+          *)
+            echo "::error::review must be true or false" >&2
+            exit 1
+            ;;
+        esac
+        case $CACHE in
+          true) args+=(--cache) ;;
+          false) ;;
+          *)
+            echo "::error::cache must be true or false" >&2
+            exit 1
+            ;;
+        esac
+        if [[ -n $MANIFEST ]]; then
+          manifest=$(realpath -e -- "$MANIFEST")
+          if [[ $manifest != "$(pwd -P)"/* ]]; then
+            echo "::error::The manifest must be inside the checkout" >&2
+            exit 1
+          fi
+          json=$(mktemp)
+          trap 'rm -f -- "$json"' EXIT
+          yq -o=json . -- "$manifest" >"$json"
+          args+=(--manifest "$json")
+        fi
+        "$RUNNER_TEMP/aigo-builder-actions" plan "${args[@]}"

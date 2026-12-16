@@ -1,0 +1,131 @@
+name: Build and push to GHCR
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: auto (Dockerfile, else Railpack), dockerfile, railpack or agent
+        type: string
+        default: auto
+      provider:
+        description: The agent's model provider
+        type: string
+        default: ''
+      model:
+        description: The agent's model, with tool support
+        type: string
+        default: ''
+      architecture:
+        description: Native Linux target (amd64 or arm64)
+        type: string
+        default: amd64
+      image-gzip-level:
+        description: Gzip level for new image layers (0-9). Leave empty for the BuildKit default.
+        type: string
+        default: ''
+      cache:
+        description: Keep buildkitd's state in the Actions cache, saved only by the default branch
+        type: boolean
+        default: true
+    secrets:
+      model_key:
+        required: false
+    outputs:
+      image:
+        description: Published image pinned by digest
+        value: ${{ jobs.publish.outputs.image }}
+      digest:
+        description: Image manifest digest, for attestations
+        value: ${{ jobs.publish.outputs.digest }}
+      tag:
+        description: Published image with its <branch>-<unix time>-<short SHA> tag, which sorts by time
+        value: ${{ jobs.publish.outputs.tag }}
+      builder:
+        description: dockerfile, railpack or agent
+        value: ${{ jobs.publish.outputs.builder }}
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    concurrency:
+      group: aigo-ghcr-${{ github.repository }}-${{ github.workflow }}-${{ inputs.architecture }}-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
+      tag: ${{ steps.publish.outputs.tag }}
+      builder: ${{ steps.plan.outputs.builder }}
+    steps:
+      - name: Check the release source
+        env:
+          ARCH: ${{ inputs.architecture }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in push|schedule|workflow_dispatch) ;; *) exit 1 ;; esac
+          case "$ARCH" in amd64|arm64) ;; *) echo "::error::Expected amd64 or arm64"; exit 1 ;; esac
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch."
+            exit 1
+          fi
+
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the actions at this workflow's revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .aigo-builder
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: ./.aigo-builder/actions/plan
+        with:
+          path: app
+          mode: ${{ inputs.mode }}
+          provider: ${{ inputs.provider }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model_key }}
+          image-gzip-level: ${{ inputs.image-gzip-level }}
+          cache: ${{ inputs.cache }}
+
+      - name: Build
+        uses: ./.aigo-builder/actions/build
+        with:
+          state: ${{ steps.plan.outputs.state }}
+
+      - name: Publish
+        id: publish
+        uses: ./.aigo-builder/actions/publish
+        with:
+          state: ${{ steps.plan.outputs.state }}
+
+      - name: Show the published image
+        env:
+          BUILDER: ${{ steps.plan.outputs.builder }}
+          ARCH: ${{ inputs.architecture }}
+          IMAGE: ${{ steps.publish.outputs.image }}
+          TAG: ${{ steps.publish.outputs.tag }}
+        run: |
+          repo=${IMAGE%@*}
+          {
+            echo '## Published to GHCR'
+            printf '%s · linux/%s · %s\n\n' "$BUILDER" "$ARCH" "$GITHUB_REPOSITORY"
+            # Backticks format literal image references in Markdown.
+            # shellcheck disable=SC2016
+            printf 'Automatic updates `%s:latest`\n\nPinned release `%s`\n\nThis build, sortable by time `%s`\n\n' \
+              "$repo" "$IMAGE" "$TAG"
+            echo 'Check package visibility. Private images require read access on the server.'
+          } >>"$GITHUB_STEP_SUMMARY"

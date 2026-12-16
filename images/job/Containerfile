@@ -1,0 +1,9 @@
+FROM docker.io/moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+# OpenSSH needs a passwd entry for the UID assigned by the Job.
+RUN echo 'aigo:x:1000:1000::/tmp:/sbin/nologin' >> /etc/passwd \
+ && echo 'aigo:x:1000:' >> /etc/group \
+ && command -v buildctl && command -v ssh && command -v git \
+ && test -s /etc/ssl/certs/ca-certificates.crt
+COPY --chmod=0555 aigo-builder-job /usr/bin/aigo-builder-job
+COPY --chmod=0555 aigo-builder-agent /usr/bin/aigo-builder-agent
+COPY --chmod=0555 aigo-builder-actions /usr/bin/aigo-builder-actions

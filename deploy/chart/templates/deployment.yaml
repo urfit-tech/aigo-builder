@@ -1,0 +1,113 @@
+{{- include "builder.renamedValues" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aigo-builder
+  labels: {{- include "builder.labels" . | nindent 4 }}
+spec:
+  # Only the holder of the Lease `aigo-builder` reconciles. Another replica waits for it.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "builder.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- merge (fromYaml (include "builder.selector" .)) .Values.podLabels | toYaml | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: aigo-builder
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: scratch
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+      containers:
+        - name: controller
+          image: {{ include "builder.image" (list .Values.image .Chart) | quote }}
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - controller
+            - --github-app-secret={{ .Values.githubApp.secretRef.name }}
+            - --github-app-grants={{ .Values.githubApp.grantsConfigMapRef.name }}
+            - --buildkitd-image={{ include "builder.pinnedImage" .Values.buildkitdImage }}
+            - --buildkitd-cpu-request={{ .Values.buildkitd.resources.requests.cpu }}
+            - --buildkitd-memory-request={{ .Values.buildkitd.resources.requests.memory }}
+            - --buildkitd-cpu-limit={{ .Values.buildkitd.resources.limits.cpu }}
+            - --buildkitd-memory-limit={{ .Values.buildkitd.resources.limits.memory }}
+            {{- with .Values.buildkitd.resources.max }}
+            {{- with .cpu }}
+            - --buildkitd-cpu-max={{ . }}
+            {{- end }}
+            {{- with .memory }}
+            - --buildkitd-memory-max={{ . }}
+            {{- end }}
+            {{- end }}
+            - --job-memory-request={{ .Values.jobResources.requests.memory }}
+            - --job-memory-limit={{ .Values.jobResources.limits.memory }}
+            - --max-concurrent-builds={{ .Values.maxConcurrentBuilds.namespace | int }}
+            - --max-cluster-builds={{ .Values.maxConcurrentBuilds.cluster | int }}
+            {{- range $key, $value := .Values.builds.nodeSelector }}
+            - {{ printf "--build-node-selector=%s=%s" $key $value | quote }}
+            {{- end }}
+            {{- range .Values.builds.tolerations }}
+            - {{ printf "--build-toleration=%s" (toJson .) | quote }}
+            {{- end }}
+            {{- if .Values.webhooks.enabled }}
+            - --webhook-addr=0.0.0.0:{{ .Values.webhooks.port }}
+            - --webhook-path={{ include "builder.webhookPath" . }}
+            - --webhook-max-body={{ .Values.webhooks.maxBodyBytes | int }}
+            - --webhook-rate={{ .Values.webhooks.rate | int }}
+            - --webhook-burst={{ .Values.webhooks.burst | int }}
+            {{- end }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: AIGO_BUILDER_DEFAULT_REGISTRY
+              value: {{ required "registry.host is required" .Values.registry.host | quote }}
+            - name: AIGO_BUILDER_NAMESPACE_ROLE
+              value: {{ printf "%s-aigo-builder-namespace" .Release.Name | quote }}
+            - name: AIGO_BUILDER_JOB_IMAGE
+              value: {{ include "builder.image" (list .Values.jobImage .Chart) | quote }}
+            {{- with include "builder.registryCA" . }}
+            - name: AIGO_BUILDER_REGISTRY_CA
+              value: {{ . | quote }}
+            - name: AIGO_BUILDER_REGISTRY_CA_KEY
+              value: {{ $.Values.registry.caSecretRef.key | quote }}
+            {{- end }}
+            - name: AIGO_BUILDER_REGISTRY_TOKEN_KEY
+              value: {{ include "builder.tokenKey" . | quote }}
+            {{- if .Values.registry.http }}
+            - {name: AIGO_BUILDER_REGISTRY_HTTP, value: "true"}
+            {{- end }}
+            {{- if .Values.webhooks.enabled }}
+          ports:
+            - {name: webhooks, containerPort: {{ .Values.webhooks.port }}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: webhooks}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
