@@ -150,7 +150,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
         run: |
-          # The release attestation can lag the publish; retry only "no attestations found", up to 60 s.
+          # gh reports every attestation-lookup failure as "no attestations found" (the release attestation can lag the publish); retry those up to 60 s. Any other error, such as a digest mismatch, fails now.
           for attempt in 1 2 3 4 5 6 7; do
             if out=$(gh release verify-asset "$TAG" digests.txt --repo "$GITHUB_REPOSITORY" 2>&1); then
               echo "$out"; exit 0
