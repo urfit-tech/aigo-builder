@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: false = build both architectures and run scripts/check-images.sh only (no push, no release)
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write        # create the release and its tag
+      packages: write        # push to ghcr.io/urfit-tech/*
+      id-token: write        # sign the image provenance
+      attestations: write
+    env:
+      REGISTRY: ghcr.io/urfit-tech
+      SOURCE: https://github.com/${{ github.repository }}
+    steps:
+      - name: Only from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || { echo "::error::Run from $DEFAULT_BRANCH"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(yq -r .version deploy/chart/Chart.yaml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "tag=v$version" >>"$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release v$version already exists. Bump deploy/chart/Chart.yaml and the examples."; exit 1
+          fi
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build both architectures and check them
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          # build-images.sh builds controller, job and railpack for one arch into the local daemon.
+          for arch in amd64 arm64; do
+            scripts/build-images.sh local/aigo "$VERSION-$arch" "$arch"
+            scripts/check-images.sh local/aigo "$VERSION-$arch" "$arch"
+          done
+
+      - name: Log in to GHCR
+        if: inputs.publish
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push multi-arch indexes
+        id: push
+        if: inputs.publish
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          : >digests.txt
+          for name in aigo-builder aigo-builder-job aigo-builder-railpack; do
+            refs=()
+            for arch in amd64 arm64; do
+              docker tag "local/aigo/$name:$VERSION-$arch" "$REGISTRY/$name:$VERSION-$arch"
+              docker push "$REGISTRY/$name:$VERSION-$arch"
+              refs+=("$REGISTRY/$name:$VERSION-$arch")
+            done
+            # Chart default tag is the chart version without "v" (deploy/chart/templates/_helpers.tpl:22).
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+              -t "$REGISTRY/$name:$VERSION" "${refs[@]}"
+            digest=$(docker buildx imagetools inspect "$REGISTRY/$name:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "${name//-/_}=$digest" >>"$GITHUB_OUTPUT"
+            # install.sh only reads the job and railpack lines (actions/plan/install.sh:23-36).
+            if [[ $name != aigo-builder ]]; then
+              echo "$name index $REGISTRY/$name@$digest" >>digests.txt
+            fi
+          done
+          cat digests.txt
+
+      - name: Attest aigo-builder-job
+        if: inputs.publish
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/urfit-tech/aigo-builder-job
+          subject-digest: ${{ steps.push.outputs.aigo_builder_job }}
+          push-to-registry: true
+      - name: Attest aigo-builder-railpack
+        if: inputs.publish
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/urfit-tech/aigo-builder-railpack
+          subject-digest: ${{ steps.push.outputs.aigo_builder_railpack }}
+          push-to-registry: true
+      - name: Attest aigo-builder
+        if: inputs.publish
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/urfit-tech/aigo-builder
+          subject-digest: ${{ steps.push.outputs.aigo_builder }}
+          push-to-registry: true
+
+      - name: Create the release (draft, then publish so the immutable-release attestation is issued)
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          gh release create "$TAG" digests.txt --draft --target "$GITHUB_SHA" \
+            --title "$TAG" --notes "Images are listed by digest in digests.txt."
+          gh release edit "$TAG" --draft=false
+          gh release verify-asset "$TAG" digests.txt --repo "$GITHUB_REPOSITORY"
