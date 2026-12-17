@@ -46,16 +46,19 @@ jobs:
           if ! grep -qxF "pub const version = \"$version\";" src/core.zig; then
             echo "::error::src/core.zig version differs from deploy/chart/Chart.yaml $version"; exit 1
           fi
+          bump="Bump deploy/chart/Chart.yaml, src/core.zig and examples/."
+          # The list includes drafts; releases/tags/{tag} does not, and a draft has no Git tag yet.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<<"$tags"; then
+            echo "::error::A release or draft for v$version exists. Delete a leftover draft, or: $bump"; exit 1
+          fi
           # 404 is the only answer that means "absent"; any other error stops the release.
-          status() { gh api -i "$1" 2>/dev/null | head -1 | awk '{print $2}' || true; }
-          for path in "releases/tags/v$version" "git/ref/tags/v$version"; do
-            code=$(status "repos/$GITHUB_REPOSITORY/$path")
-            case $code in
-              404) ;;
-              200) echo "::error::v$version already exists ($path). Bump deploy/chart/Chart.yaml, src/core.zig and examples/."; exit 1 ;;
-              *) echo "::error::Could not check $path (HTTP ${code:-none})"; exit 1 ;;
-            esac
-          done
+          code=$(gh api -i "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" 2>/dev/null | head -1 | awk '{print $2}' || true)
+          case $code in
+            404) ;;
+            200) echo "::error::Tag v$version exists. $bump"; exit 1 ;;
+            *) echo "::error::Could not check tag v$version (HTTP ${code:-none})"; exit 1 ;;
+          esac
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "tag=v$version" >>"$GITHUB_OUTPUT"
 
@@ -131,13 +134,29 @@ jobs:
           subject-digest: ${{ steps.push.outputs.aigo_builder }}
           push-to-registry: true
 
-      - name: Create the release (draft, then publish so the immutable-release attestation is issued)
+      - name: Create the release
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
         run: |
-          gh release create "$TAG" digests.txt --draft --target "$GITHUB_SHA" \
+          # With an asset and no --draft, gh creates a draft, uploads, then publishes.
+          gh release create "$TAG" digests.txt --target "$GITHUB_SHA" \
             --title "$TAG" --notes "Images are listed by digest in digests.txt."
-          gh release edit "$TAG" --draft=false
-          gh release verify-asset "$TAG" digests.txt --repo "$GITHUB_REPOSITORY"
+
+      - name: Verify the release asset
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          # The release attestation can lag the publish; retry only "no attestations found", up to 60 s.
+          for attempt in 1 2 3 4 5 6 7; do
+            if out=$(gh release verify-asset "$TAG" digests.txt --repo "$GITHUB_REPOSITORY" 2>&1); then
+              echo "$out"; exit 0
+            fi
+            echo "$out"
+            grep -q '^no attestations found for ' <<<"$out" || exit 1
+            [[ $attempt -lt 7 ]] && sleep 10
+          done
+          echo "::error::No release attestation for $TAG after 60 s"; exit 1
