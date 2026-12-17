@@ -10,6 +10,11 @@ on:
 
 permissions: {}
 
+# Two runs at once could both pass the version check and overwrite each other's tags.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-24.04
@@ -21,7 +26,6 @@ jobs:
       attestations: write
     env:
       REGISTRY: ghcr.io/urfit-tech
-      SOURCE: https://github.com/${{ github.repository }}
     steps:
       - name: Only from the default branch
         env:
@@ -39,11 +43,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(yq -r .version deploy/chart/Chart.yaml)
+          if ! grep -qxF "pub const version = \"$version\";" src/core.zig; then
+            echo "::error::src/core.zig version differs from deploy/chart/Chart.yaml $version"; exit 1
+          fi
+          # 404 is the only answer that means "absent"; any other error stops the release.
+          status() { gh api -i "$1" 2>/dev/null | head -1 | awk '{print $2}' || true; }
+          for path in "releases/tags/v$version" "git/ref/tags/v$version"; do
+            code=$(status "repos/$GITHUB_REPOSITORY/$path")
+            case $code in
+              404) ;;
+              200) echo "::error::v$version already exists ($path). Bump deploy/chart/Chart.yaml, src/core.zig and examples/."; exit 1 ;;
+              *) echo "::error::Could not check $path (HTTP ${code:-none})"; exit 1 ;;
+            esac
+          done
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "tag=v$version" >>"$GITHUB_OUTPUT"
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release v$version already exists. Bump deploy/chart/Chart.yaml and the examples."; exit 1
-          fi
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -82,10 +96,9 @@ jobs:
               refs+=("$REGISTRY/$name:$VERSION-$arch")
             done
             # Chart default tag is the chart version without "v" (deploy/chart/templates/_helpers.tpl:22).
-            docker buildx imagetools create \
-              --annotation "index:org.opencontainers.image.source=$SOURCE" \
-              --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
-              -t "$REGISTRY/$name:$VERSION" "${refs[@]}"
+            # No --annotation: the per-arch images are Docker schema 2, and buildx cannot annotate
+            # a Docker manifest list.
+            docker buildx imagetools create -t "$REGISTRY/$name:$VERSION" "${refs[@]}"
             digest=$(docker buildx imagetools inspect "$REGISTRY/$name:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
             [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
             echo "${name//-/_}=$digest" >>"$GITHUB_OUTPUT"
