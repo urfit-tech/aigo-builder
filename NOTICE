@@ -1,0 +1,16 @@
+aigo-builder
+Copyright 2026 URFiT
+
+This product is a Zig port of Zeabur Builder
+(https://github.com/zeabur-oss/builder), originally written in Rust by
+Zeabur and its contributors and licensed under the Apache License,
+Version 2.0.
+
+Changes from the original work: the implementation was rewritten in Zig,
+and the API group, labels, annotations, environment variables and binary
+names were renamed from the Zeabur namespace to the AIGO namespace. The
+Kubernetes CRDs, Helm chart, GitHub Actions, test fixtures and agent
+prompts are derived from the original work.
+
+"Zeabur" is a trademark of its owner. This project is not affiliated with
+or endorsed by Zeabur.
